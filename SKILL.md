@@ -45,6 +45,6 @@ Then present the PNG to the user. Keep the report content faithful: preserve ori
 
 ## Known fragility
 
-- The web-client bearer token in `fetch_thread.py` rotates when Twitter ships a new web build. If GraphQL calls start failing with 404/401, re-extract the `AAAAAAAA…` token from the logged-out entry bundle on `abs.twimg.com` and update the constant.
+- No credentials are stored in this bundle: the public x.com web-client bearer token is discovered at runtime from the logged-out entry bundle and cached in the system temp directory. If discovery fails, set `DSH_X_BEARER` to the current token.
 - The reply-discovery page render can fail if X shows a bot interstitial; retry once, then pass the part ids explicitly with `--ids <id1> <id2> …`.
 - If the proxy is down, nothing here can reach X; say so instead of inventing content.

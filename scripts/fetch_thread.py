@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""
+fetch_thread.py — fetch one X/Twitter thread (root post + author reply parts).
+
+Usage:
+    python3 fetch_thread.py <status-url-or-id> [-o OUTDIR] [--proxy URL] [--chrome PATH]
+
+Outputs:
+    OUTDIR/thread.json      structured posts (text, media, timestamps, links)
+    OUTDIR/assets/*         downloaded original images / videos
+
+Requirements on this machine:
+  * a working HTTP proxy (default http://127.0.0.1:7897) for x.com and pbs.twimg.com
+  * Google Chrome (used headless to render the thread and discover reply ids)
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+DEFAULT_PROXY = os.environ.get("DSH_X_PROXY", "http://127.0.0.1:7897")
+
+CHROME_CANDIDATES = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+]
+
+# Public web-client bearer token used to obtain a guest token. It rotates when
+# Twitter ships a new web build; if fetches start returning 404/401, re-extract
+# it from https://abs.twimg.com/x-web/x-web/entry-client-logged-out-*.js
+# (grep for AAAAAAAAAAAA).
+BEARER = (
+    "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D"
+    "1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
+)
+
+GQL_TWEET_RESULT_BY_REST_ID = "pyHCkM-yACMjHTdPLXruSQ"
+
+RELAY_VARS = {
+    "__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider": False,
+    "__relay_internal__pv__replydownvoteenabledrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestweetcomponentspostctapostctafetchenabledrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestranslationgroktranslatedpostenabledrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestranslationnoteautotranslationenabledrelayprovider": False,
+    "__relay_internal__pv__liveeventpostcontextenabledrelayprovider": False,
+    "__relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider": False,
+    "__relay_internal__pv__timelineuserbioautotranslationrelayprovider": False,
+}
+
+UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+
+
+def log(msg):
+    print(f"[fetch_thread] {msg}", file=sys.stderr)
+
+
+def find_chrome(explicit=None):
+    if explicit:
+        if not os.path.exists(explicit):
+            raise SystemExit(f"chrome not found: {explicit}")
+        return explicit
+    for c in CHROME_CANDIDATES:
+        if os.path.exists(c):
+            return c
+    found = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chrome")
+    if found:
+        return found
+    raise SystemExit("Google Chrome not found; pass --chrome /path/to/chrome")
+
+
+def curl(args, proxy, timeout=40):
+    cmd = ["curl", "-sS", "-m", str(timeout), "-x", proxy] + args
+    r = subprocess.run(cmd, capture_output=True, timeout=timeout + 10)
+    return r.returncode, r.stdout
+
+
+def extract_status_id(arg):
+    m = re.search(r"/status/(\d+)", arg)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"\d{15,20}", arg):
+        return arg
+    raise SystemExit(f"cannot parse status id from: {arg}")
+
+
+def render_status_page(chrome, proxy, url):
+    """Render the status page in headless Chrome and return the DOM text."""
+    tmp = tempfile.mkdtemp(prefix="xthread-render-")
+    args = [
+        chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
+        "--disable-dev-shm-usage", f"--proxy-server={proxy}",
+        f"--user-data-dir={tmp}", "--disable-blink-features=AutomationControlled",
+        f"--user-agent={UA}", "--window-size=1280,900",
+        "--virtual-time-budget=35000", "--dump-dom", url,
+    ]
+    try:
+        r = subprocess.run(args, capture_output=True, timeout=120)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    dom = r.stdout.decode("utf-8", "ignore")
+    if len(dom) < 2000:
+        log(f"warning: rendered page looks small ({len(dom)} bytes)")
+    return dom
+
+
+def discover_candidate_ids(dom, root_id):
+    ids = []
+    for m in re.finditer(r"/[A-Za-z0-9_]+/status/(\d+)", dom):
+        tid = m.group(1)
+        if tid != root_id and tid not in ids:
+            ids.append(tid)
+    return ids
+
+
+def get_guest_token(proxy):
+    code, body = curl(
+        ["-X", "POST", "-H", f"Authorization: Bearer {BEARER}",
+         "-H", f"User-Agent: {UA}",
+         "https://api.twitter.com/1.1/guest/activate.json"],
+        proxy,
+    )
+    data = json.loads(body.decode("utf-8", "ignore"))
+    return data["guest_token"]
+
+
+def gql_call(opid, name, variables, proxy, guest):
+    v = dict(variables)
+    v.setdefault("withFocalTweet", False)
+    for k, val in RELAY_VARS.items():
+        v.setdefault(k, val)
+    q = urllib.parse.urlencode({"variables": json.dumps(v), "features": "{}"})
+    url = f"https://x.com/i/api/graphql/{opid}/{name}?{q}"
+    code, body = curl(["-H", f"Authorization: Bearer {BEARER}",
+                       "-H", f"x-guest-token: {guest}",
+                       "-H", f"User-Agent: {UA}", url], proxy)
+    if code != 0:
+        raise RuntimeError(f"graphql request failed (curl {code})")
+    return json.loads(body.decode("utf-8", "ignore"))
+
+
+def fetch_tweet(tid, proxy, guest):
+    d = gql_call(GQL_TWEET_RESULT_BY_REST_ID, "TweetResultByRestId",
+                 {"restId": tid}, proxy, guest)
+    res = (((d.get("data") or {}).get("tweet_result_by_rest_id") or {}).get("result"))
+    if not res:
+        raise RuntimeError(f"tweet {tid} not available: {json.dumps(d)[:300]}")
+    core = ((res.get("core") or {}).get("user_results") or {}).get("result") or {}
+    author = ((core.get("core") or {}).get("screen_name")) or ""
+    nt = (res.get("note_tweet") or {})
+    note = (nt.get("note_tweet_results") or {}).get("result") or {}
+    text = note.get("text") or (res.get("details") or {}).get("full_text") or ""
+    reply_to = (res.get("reply_to_results") or {}).get("rest_id")
+    created_ms = (res.get("details") or {}).get("created_at_ms")
+    media = []
+    for m in res.get("media_entities2") or []:
+        kind = m.get("type")
+        if kind == "photo":
+            url = m.get("media_url_https") or m.get("media_url")
+            if url:
+                media.append({"kind": "photo", "url": url})
+        elif kind in ("video", "gif"):
+            variants = (((m.get("video_info") or {}).get("variants")) or [])
+            mp4 = [x for x in variants if x.get("content_type") == "video/mp4"]
+            mp4.sort(key=lambda x: x.get("bitrate") or 0, reverse=True)
+            if mp4:
+                poster = m.get("media_url_https") or m.get("media_url")
+                media.append({"kind": "video", "url": mp4[0].get("url"), "poster": poster})
+    return {
+        "id": tid,
+        "author": author,
+        "text": text,
+        "reply_to": reply_to,
+        "created_ms": created_ms,
+        "media": media,
+        "url": f"https://x.com/SemiAnalysis_/status/{tid}",
+    }
+
+
+def download_media(post, assets_dir, proxy):
+    for idx, m in enumerate(post["media"], 1):
+        if m["kind"] == "photo":
+            src = m["url"]
+            if "?" not in src:
+                src += "?format=jpg&name=orig"
+            ext = "jpg"
+        else:
+            src = m["url"]
+            ext = "mp4"
+        fn = f"{post['id']}_{idx}.{ext}"
+        path = os.path.join(assets_dir, fn)
+        code, body = curl(["-A", UA, "-o", path, src], proxy, timeout=90)
+        if code != 0 or not os.path.exists(path) or os.path.getsize(path) < 1000:
+            log(f"warning: media download failed for {src}")
+            continue
+        m["file"] = os.path.basename(path)
+        if m["kind"] == "video" and m.get("poster"):
+            psrc = m["poster"] + ("?format=jpg&name=orig" if "?" not in m["poster"] else "")
+            ppath = os.path.join(assets_dir, f"{post['id']}_{idx}_poster.jpg")
+            curl(["-A", UA, "-o", ppath, psrc], proxy, timeout=90)
+            if os.path.exists(ppath) and os.path.getsize(ppath) > 1000:
+                m["poster_file"] = os.path.basename(ppath)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("target", help="status URL or numeric tweet id")
+    ap.add_argument("-o", "--out", default=".")
+    ap.add_argument("--proxy", default=DEFAULT_PROXY)
+    ap.add_argument("--chrome", default=None)
+    ap.add_argument("--ids", nargs="*", default=None,
+                    help="optional explicit part ids; skips DOM discovery")
+    args = ap.parse_args()
+
+    root_id = extract_status_id(args.target)
+    outdir = os.path.abspath(args.out)
+    assets = os.path.join(outdir, "assets")
+    os.makedirs(assets, exist_ok=True)
+
+    chrome = find_chrome(args.chrome)
+    guest = get_guest_token(args.proxy)
+    log(f"guest token acquired; root post {root_id}")
+
+    if args.ids:
+        candidate_ids = [i for i in args.ids if i != root_id]
+    else:
+        url = f"https://x.com/SemiAnalysis_/status/{root_id}"
+        dom = render_status_page(chrome, args.proxy, url)
+        candidate_ids = discover_candidate_ids(dom, root_id)
+        log(f"discovered {len(candidate_ids)} candidate reply ids from page")
+
+    root = fetch_tweet(root_id, args.proxy, guest)
+    log(f"root post author @{root['author']}, {len(root['text'])} chars, {len(root['media'])} media")
+
+    posts_by_id = {root_id: root}
+    for tid in candidate_ids:
+        try:
+            t = fetch_tweet(tid, args.proxy, guest)
+        except Exception as e:
+            log(f"skip candidate {tid}: {e}")
+            continue
+        if t["author"] != root["author"]:
+            log(f"skip candidate {tid}: author @{t['author']} != @{root['author']}")
+            continue
+        posts_by_id[tid] = t
+
+    # Build the reply chain starting at the root post.
+    children = {}
+    for t in posts_by_id.values():
+        if t["reply_to"]:
+            children.setdefault(t["reply_to"], []).append(t)
+    for v in children.values():
+        v.sort(key=lambda x: (x.get("created_ms") or 0, x["id"]))
+
+    chain = [root]
+    cur = root
+    seen = {root["id"]}
+    while True:
+        nxt = [c for c in children.get(cur["id"], []) if c["id"] not in seen]
+        if not nxt:
+            break
+        cur = nxt[0]
+        seen.add(cur["id"])
+        chain.append(cur)
+
+    # Safety net: attach any other same-author candidates in time order.
+    leftovers = [t for t in posts_by_id.values() if t["id"] not in seen]
+    leftovers.sort(key=lambda x: (x.get("created_ms") or 0, x["id"]))
+    for t in leftovers:
+        log(f"attaching non-chained author post {t['id']} (reply_to={t['reply_to']})")
+        chain.append(t)
+        seen.add(t["id"])
+
+    for i, p in enumerate(chain, 1):
+        download_media(p, assets, args.proxy)
+        log(f"part {i}/{len(chain)}: {p['id']} {len(p['text'])} chars, {len(p['media'])} media")
+
+    created = [p["created_ms"] for p in chain if p.get("created_ms")]
+    payload = {
+        "root_id": root_id,
+        "author": root["author"],
+        "started_ms": min(created) if created else None,
+        "ended_ms": max(created) if created else None,
+        "source_url": f"https://x.com/SemiAnalysis_/status/{root_id}",
+        "count": len(chain),
+        "posts": chain,
+    }
+    path = os.path.join(outdir, "thread.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    log(f"wrote {path} ({len(chain)} parts)")
+
+
+if __name__ == "__main__":
+    main()

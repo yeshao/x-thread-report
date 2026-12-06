@@ -1,12 +1,12 @@
 ---
 name: x-thread-report
-description: "Fetch an X/Twitter thread (root post plus the author's reply parts) and compile it into a single merged HTML/PNG report that keeps the original post order and images."
+description: "Fetch an X/Twitter thread (root post plus the author's reply parts) and compile it into a single merged PNG report that keeps the original post order and images."
 whenToUse: "When the user shares an X or Twitter status URL and wants the whole thread — including the author's follow-up replies — collected and compiled into one readable report or document."
 ---
 
 # X thread → merged report
 
-Use this skill when given an `x.com` / `twitter.com` `/status/<id>` link and asked to collect the full thread, especially when the thread continues in the author's own replies. The output is one merged document with a single header and footer: all posts in original order, long-form text untruncated, image/video attachments kept at their positions, and no per-post headers or divider lines unless the user asks for them.
+Use this skill when given an `x.com` / `twitter.com` `/status/<id>` link and asked to collect the full thread, especially when the thread continues in the author's own replies. The output is one merged image with a single header and footer: all posts in original order, long-form text untruncated, image/video attachments kept at their positions, and no per-post headers or divider lines unless the user asks for them.
 
 ## Requirements on the machine
 
@@ -30,12 +30,12 @@ Run both scripts from the skill's `scripts/` directory (they are plain Python, n
 
    ```sh
    python3 scripts/build_report.py --thread <output-dir> \
-       --title "Thread title" --filename my-thread.html
+       --title "Thread title" --filename my-thread
    ```
 
-   Produces the self-contained HTML (media embedded as data URIs) and, by default, a full-length PNG screenshot of that page (`<name>.png`). Pass `--pdf` to also render a PDF, or `--no-png` to skip the screenshot.
+   Produces a full-length PNG (`<name>.png`). The HTML used for rendering is kept only when `--html` is passed; add `--pdf` for a PDF, or `--no-png` to skip the image.
 
-Then present the HTML/PNG to the user. Keep the report content faithful: preserve original wording, typos, links and post order; do not editorialize.
+Then present the PNG to the user. Keep the report content faithful: preserve original wording, typos, links and post order; do not editorialize.
 
 ## Where the pieces come from
 

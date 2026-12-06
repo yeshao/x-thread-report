@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-build_report.py — turn fetch_thread.py output into one merged HTML report (+PDF).
+build_report.py — turn fetch_thread.py output into one merged HTML report.
 
-Usage:
-    python3 build_report.py --thread DIR [--title TITLE] [--filename NAME.html]
-                            [--pdf|--no-pdf] [--chrome PATH] [--proxy URL]
+Default outputs:
+    <thread-dir>/<name>.html   self-contained HTML (media embedded as data URIs)
+    <thread-dir>/<name>.png    full-length screenshot of that HTML
 
-The report has a single header and footer; all post texts are concatenated in
-their original order with image/video attachments kept at their positions.
+Optional:
+    --pdf                      also render a PDF via headless Chrome
+    --no-png                   skip the PNG screenshot
+    --width N                  screenshot width in pixels (default 900)
 """
 
 import argparse
@@ -152,18 +154,47 @@ def render_html(payload, title, assets_dir):
 </html>'''
 
 
-def render_pdf(html_path, pdf_path, chrome, proxy=None):
-    args = [chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
-            "--disable-dev-shm-usage", "--no-pdf-header-footer",
-            f"--print-to-pdf={pdf_path}", "file://" + os.path.abspath(html_path)]
-    tmp = tempfile.mkdtemp(prefix="xthread-pdf-")
+def chrome_args_base(chrome, tmpdir):
+    return [chrome, "--headless=new", "--disable-gpu", "--no-sandbox",
+            "--disable-dev-shm-usage", f"--user-data-dir={tmpdir}"]
+
+
+def measure_height(html_path, chrome, tmpdir):
+    """Return document scrollHeight by injecting a title-writing probe."""
+    with open(html_path, encoding="utf-8") as f:
+        doc = f.read()
+    probe = ('<script>window.addEventListener("load",function(){'
+             'document.title="DSH_HEIGHT="+document.documentElement.scrollHeight;});</script>')
+    tmp_html = html_path + ".measure.html"
+    with open(tmp_html, "w", encoding="utf-8") as f:
+        f.write(doc.replace("</body>", probe + "</body>"))
+    args = chrome_args_base(chrome, tmpdir) + [
+        "--virtual-time-budget=25000", "--dump-dom", "file://" + os.path.abspath(tmp_html)]
     try:
-        args.insert(5, f"--user-data-dir={tmp}")
-        r = subprocess.run(args, capture_output=True, timeout=180)
+        r = subprocess.run(args, capture_output=True, timeout=120)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    if r.returncode != 0 and not os.path.exists(pdf_path):
-        log(f"pdf render failed: {r.stderr[-300:]}")
+        try:
+            os.remove(tmp_html)
+        except OSError:
+            pass
+    m = re.search(r"DSH_HEIGHT=(\d+)", r.stdout.decode("utf-8", "ignore"))
+    return int(m.group(1)) if m else None
+
+
+def screenshot(html_path, png_path, width, height, chrome, tmpdir):
+    args = chrome_args_base(chrome, tmpdir) + [
+        "--hide-scrollbars", f"--window-size={width},{int(height)}",
+        f"--screenshot={os.path.abspath(png_path)}", "file://" + os.path.abspath(html_path)]
+    r = subprocess.run(args, capture_output=True, timeout=180)
+    return os.path.exists(png_path) and os.path.getsize(png_path) > 0
+
+
+def render_pdf(html_path, pdf_path, chrome, tmpdir):
+    args = chrome_args_base(chrome, tmpdir) + [
+        "--no-pdf-header-footer", f"--print-to-pdf={os.path.abspath(pdf_path)}",
+        "file://" + os.path.abspath(html_path)]
+    subprocess.run(args, capture_output=True, timeout=180)
+    return os.path.exists(pdf_path)
 
 
 def main():
@@ -171,10 +202,12 @@ def main():
     ap.add_argument("--thread", required=True, help="directory containing thread.json")
     ap.add_argument("--title", default=None)
     ap.add_argument("--filename", default=None)
-    ap.add_argument("--pdf", dest="pdf", action="store_true", default=True)
-    ap.add_argument("--no-pdf", dest="pdf", action="store_false")
+    ap.add_argument("--pdf", action="store_true", help="also render a PDF (PNG is the default)")
+    ap.add_argument("--no-png", dest="png", action="store_false",
+                    help="skip the PNG screenshot")
+    ap.add_argument("--png", dest="png", action="store_true", default=True)
+    ap.add_argument("--width", type=int, default=900, help="PNG width in pixels")
     ap.add_argument("--chrome", default=None)
-    ap.add_argument("--proxy", default=os.environ.get("DSH_X_PROXY", "http://127.0.0.1:7897"))
     args = ap.parse_args()
 
     thread_dir = os.path.abspath(args.thread)
@@ -198,14 +231,29 @@ def main():
         f.write(doc)
     log(f"wrote {out_html} ({len(doc)} bytes)")
 
-    if args.pdf:
-        chrome = find_chrome(args.chrome)
-        out_pdf = os.path.splitext(out_html)[0] + ".pdf"
-        render_pdf(out_html, out_pdf, chrome, args.proxy)
-        if os.path.exists(out_pdf):
-            log(f"wrote {out_pdf} ({os.path.getsize(out_pdf)} bytes)")
-        else:
-            log("pdf was not produced")
+    chrome = find_chrome(args.chrome)
+    tmpdir = tempfile.mkdtemp(prefix="xthread-build-")
+    try:
+        if args.png:
+            height = measure_height(out_html, chrome, tmpdir)
+            if not height:
+                log("warning: could not measure page height; using 2000")
+                height = 2000
+            height = max(600, min(int(height) + 2, 20000))
+            out_png = os.path.splitext(out_html)[0] + ".png"
+            if screenshot(out_html, out_png, args.width, height, chrome, tmpdir):
+                log(f"wrote {out_png} ({os.path.getsize(out_png)} bytes, {args.width}x{height})")
+            else:
+                log("png screenshot failed")
+
+        if args.pdf:
+            out_pdf = os.path.splitext(out_html)[0] + ".pdf"
+            if render_pdf(out_html, out_pdf, chrome, tmpdir):
+                log(f"wrote {out_pdf} ({os.path.getsize(out_pdf)} bytes)")
+            else:
+                log("pdf render failed")
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 if __name__ == "__main__":

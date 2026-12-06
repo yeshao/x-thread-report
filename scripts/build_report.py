@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-build_report.py — turn fetch_thread.py output into one merged HTML report.
+build_report.py — turn fetch_thread.py output into a full-length PNG report.
 
 Default outputs:
-    <thread-dir>/<name>.html   self-contained HTML (media embedded as data URIs)
-    <thread-dir>/<name>.png    full-length screenshot of that HTML
+    <thread-dir>/<name>.png    full-length screenshot of the merged report
 
 Optional:
+    --html                     also save the intermediate self-contained HTML
     --pdf                      also render a PDF via headless Chrome
     --no-png                   skip the PNG screenshot
     --width N                  screenshot width in pixels (default 900)
@@ -185,7 +185,7 @@ def screenshot(html_path, png_path, width, height, chrome, tmpdir):
     args = chrome_args_base(chrome, tmpdir) + [
         "--hide-scrollbars", f"--window-size={width},{int(height)}",
         f"--screenshot={os.path.abspath(png_path)}", "file://" + os.path.abspath(html_path)]
-    r = subprocess.run(args, capture_output=True, timeout=180)
+    subprocess.run(args, capture_output=True, timeout=180)
     return os.path.exists(png_path) and os.path.getsize(png_path) > 0
 
 
@@ -201,10 +201,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--thread", required=True, help="directory containing thread.json")
     ap.add_argument("--title", default=None)
-    ap.add_argument("--filename", default=None)
-    ap.add_argument("--pdf", action="store_true", help="also render a PDF (PNG is the default)")
-    ap.add_argument("--no-png", dest="png", action="store_false",
-                    help="skip the PNG screenshot")
+    ap.add_argument("--filename", default=None, help="output basename (default x-thread-report)")
+    ap.add_argument("--html", action="store_true", help="also save the intermediate HTML")
+    ap.add_argument("--pdf", action="store_true", help="also render a PDF")
+    ap.add_argument("--no-png", dest="png", action="store_false", help="skip the PNG screenshot")
     ap.add_argument("--png", dest="png", action="store_true", default=True)
     ap.add_argument("--width", type=int, default=900, help="PNG width in pixels")
     ap.add_argument("--chrome", default=None)
@@ -220,34 +220,39 @@ def main():
         title = first[:80] + ("…" if len(first) > 80 else "")
         title = f"{payload.get('author', 'X')} thread: {title}"
 
+    stem = args.filename or "x-thread-report"
+    if stem.lower().endswith((".html", ".png", ".pdf")):
+        stem = os.path.splitext(stem)[0]
+
     assets = os.path.join(thread_dir, "assets")
     doc = render_html(payload, title, assets)
-
-    filename = args.filename or "x-thread-report.html"
-    if not filename.lower().endswith(".html"):
-        filename += ".html"
-    out_html = os.path.join(thread_dir, filename)
-    with open(out_html, "w", encoding="utf-8") as f:
-        f.write(doc)
-    log(f"wrote {out_html} ({len(doc)} bytes)")
 
     chrome = find_chrome(args.chrome)
     tmpdir = tempfile.mkdtemp(prefix="xthread-build-")
     try:
+        # The HTML is an intermediate artifact; keep it only when asked.
+        if args.html:
+            out_html = os.path.join(thread_dir, stem + ".html")
+        else:
+            out_html = os.path.join(tmpdir, stem + ".html")
+        with open(out_html, "w", encoding="utf-8") as f:
+            f.write(doc)
+        log(f"rendered intermediate HTML ({len(doc)} bytes)")
+
         if args.png:
             height = measure_height(out_html, chrome, tmpdir)
             if not height:
                 log("warning: could not measure page height; using 2000")
                 height = 2000
             height = max(600, min(int(height) + 2, 20000))
-            out_png = os.path.splitext(out_html)[0] + ".png"
+            out_png = os.path.join(thread_dir, stem + ".png")
             if screenshot(out_html, out_png, args.width, height, chrome, tmpdir):
                 log(f"wrote {out_png} ({os.path.getsize(out_png)} bytes, {args.width}x{height})")
             else:
                 log("png screenshot failed")
 
         if args.pdf:
-            out_pdf = os.path.splitext(out_html)[0] + ".pdf"
+            out_pdf = os.path.join(thread_dir, stem + ".pdf")
             if render_pdf(out_html, out_pdf, chrome, tmpdir):
                 log(f"wrote {out_pdf} ({os.path.getsize(out_pdf)} bytes)")
             else:

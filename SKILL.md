@@ -1,6 +1,6 @@
 ---
 name: x-thread-report
-description: "Fetch an X/Twitter thread (root post plus the author's reply parts) and compile it into a single merged HTML/PDF report that keeps the original post order and images."
+description: "Fetch an X/Twitter thread (root post plus the author's reply parts) and compile it into a single merged HTML/PNG report that keeps the original post order and images."
 whenToUse: "When the user shares an X or Twitter status URL and wants the whole thread — including the author's follow-up replies — collected and compiled into one readable report or document."
 ---
 
@@ -11,7 +11,7 @@ Use this skill when given an `x.com` / `twitter.com` `/status/<id>` link and ask
 ## Requirements on the machine
 
 - A reachable HTTP proxy for `x.com`, `api.twitter.com` and `pbs.twimg.com`. Default is `http://127.0.0.1:7897`; override with `--proxy` or `$DSH_X_PROXY`.
-- Google Chrome (headless) for rendering the status page and for PDF printing.
+- Google Chrome (headless) for rendering the status page, the full-page PNG screenshot, and optional PDF printing.
 - `curl`, `python3`.
 
 ## Workflow
@@ -33,9 +33,9 @@ Run both scripts from the skill's `scripts/` directory (they are plain Python, n
        --title "Thread title" --filename my-thread.html
    ```
 
-   Produces the self-contained HTML (media embedded as data URIs) and, by default, a same-named PDF rendered with headless Chrome. Use `--no-pdf` to skip the PDF.
+   Produces the self-contained HTML (media embedded as data URIs) and, by default, a full-length PNG screenshot of that page (`<name>.png`). Pass `--pdf` to also render a PDF, or `--no-png` to skip the screenshot.
 
-Then present the HTML/PDF to the user. Keep the report content faithful: preserve original wording, typos, links and post order; do not editorialize.
+Then present the HTML/PNG to the user. Keep the report content faithful: preserve original wording, typos, links and post order; do not editorialize.
 
 ## Where the pieces come from
 

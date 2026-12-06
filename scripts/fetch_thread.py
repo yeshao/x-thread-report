@@ -33,14 +33,10 @@ CHROME_CANDIDATES = [
     "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
 ]
 
-# Public web-client bearer token used to obtain a guest token. It rotates when
-# Twitter ships a new web build; if fetches start returning 404/401, re-extract
-# it from https://abs.twimg.com/x-web/x-web/entry-client-logged-out-*.js
-# (grep for AAAAAAAAAAAA).
-BEARER = (
-    "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D"
-    "1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
-)
+# No credentials live in this bundle. The public x.com web-client bearer token
+# is discovered at runtime from the logged-out entry bundle (and cached in the
+# system temp directory); set DSH_X_BEARER to override.
+BEARER_CACHE = os.path.join(tempfile.gettempdir(), "x-thread-report-bearer")
 
 GQL_TWEET_RESULT_BY_REST_ID = "pyHCkM-yACMjHTdPLXruSQ"
 
@@ -122,9 +118,53 @@ def discover_candidate_ids(dom, root_id):
     return ids
 
 
-def get_guest_token(proxy):
+def download_text(url, proxy, timeout=60):
+    code, body = curl(["-A", UA, url], proxy, timeout)
+    if code != 0:
+        return None
+    return body.decode("utf-8", "ignore")
+
+
+def resolve_bearer(proxy):
+    """Return the public x.com web-client bearer token without storing it here."""
+    env = os.environ.get("DSH_X_BEARER", "").strip()
+    if env:
+        return env
+    try:
+        with open(BEARER_CACHE, encoding="utf-8") as f:
+            cached = f.read().strip()
+        if cached.startswith("AAAAAAAAAAAA"):
+            return cached
+    except OSError:
+        pass
+
+    log("discovering x.com web-client bearer token from the logged-out bundle...")
+    page = download_text("https://x.com/", proxy)
+    m = re.search(r"https://abs\.twimg\.com/x-web/x-web/entry-client-logged-out-[A-Za-z0-9_\-]+\.js", page or "")
+    if not m:
+        raise SystemExit("could not locate the x.com entry bundle; set DSH_X_BEARER")
+    entry = download_text(m.group(0), proxy)
+    names = sorted(set(re.findall(r"\./assets/([A-Za-z0-9_\-]+)\.js", entry or "")))
+    for name in names[:60]:
+        js = download_text(f"https://abs.twimg.com/x-web/x-web/assets/{name}.js", proxy)
+        hit = re.search(r"(AAAAAAAAAAAA[A-Za-z0-9%._\-]{30,})", js or "")
+        if hit:
+            token = hit.group(1)
+            try:
+                os.makedirs(os.path.dirname(BEARER_CACHE), exist_ok=True)
+                with open(BEARER_CACHE, "w", encoding="utf-8") as f:
+                    f.write(token)
+                os.chmod(BEARER_CACHE, 0o600)
+            except OSError:
+                pass
+            log("bearer token discovered and cached outside this repo")
+            return token
+    raise SystemExit("bearer token discovery failed; set DSH_X_BEARER to override")
+
+
+def get_guest_token(proxy, bearer):
     code, body = curl(
-        ["-X", "POST", "-H", f"Authorization: Bearer {BEARER}",
+        ["-X", "POST", "-H", f"Authorization: Bearer {bearer}",
          "-H", f"User-Agent: {UA}",
          "https://api.twitter.com/1.1/guest/activate.json"],
         proxy,
@@ -133,14 +173,14 @@ def get_guest_token(proxy):
     return data["guest_token"]
 
 
-def gql_call(opid, name, variables, proxy, guest):
+def gql_call(opid, name, variables, proxy, bearer, guest):
     v = dict(variables)
     v.setdefault("withFocalTweet", False)
     for k, val in RELAY_VARS.items():
         v.setdefault(k, val)
     q = urllib.parse.urlencode({"variables": json.dumps(v), "features": "{}"})
     url = f"https://x.com/i/api/graphql/{opid}/{name}?{q}"
-    code, body = curl(["-H", f"Authorization: Bearer {BEARER}",
+    code, body = curl(["-H", f"Authorization: Bearer {bearer}",
                        "-H", f"x-guest-token: {guest}",
                        "-H", f"User-Agent: {UA}", url], proxy)
     if code != 0:
@@ -148,9 +188,9 @@ def gql_call(opid, name, variables, proxy, guest):
     return json.loads(body.decode("utf-8", "ignore"))
 
 
-def fetch_tweet(tid, proxy, guest):
+def fetch_tweet(tid, proxy, bearer, guest):
     d = gql_call(GQL_TWEET_RESULT_BY_REST_ID, "TweetResultByRestId",
-                 {"restId": tid}, proxy, guest)
+                 {"restId": tid}, proxy, bearer, guest)
     res = (((d.get("data") or {}).get("tweet_result_by_rest_id") or {}).get("result"))
     if not res:
         raise RuntimeError(f"tweet {tid} not available: {json.dumps(d)[:300]}")
@@ -227,7 +267,8 @@ def main():
     os.makedirs(assets, exist_ok=True)
 
     chrome = find_chrome(args.chrome)
-    guest = get_guest_token(args.proxy)
+    bearer = resolve_bearer(args.proxy)
+    guest = get_guest_token(args.proxy, bearer)
     log(f"guest token acquired; root post {root_id}")
 
     if args.ids:
@@ -238,13 +279,13 @@ def main():
         candidate_ids = discover_candidate_ids(dom, root_id)
         log(f"discovered {len(candidate_ids)} candidate reply ids from page")
 
-    root = fetch_tweet(root_id, args.proxy, guest)
+    root = fetch_tweet(root_id, args.proxy, bearer, guest)
     log(f"root post author @{root['author']}, {len(root['text'])} chars, {len(root['media'])} media")
 
     posts_by_id = {root_id: root}
     for tid in candidate_ids:
         try:
-            t = fetch_tweet(tid, args.proxy, guest)
+            t = fetch_tweet(tid, args.proxy, bearer, guest)
         except Exception as e:
             log(f"skip candidate {tid}: {e}")
             continue

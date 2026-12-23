@@ -226,6 +226,27 @@ def fetch_tweet(tid, proxy, bearer, guest):
     }
 
 
+def extract_final_frame(video_path, out_path, ffmpeg=None):
+    """Extract the last frame of a video with ffmpeg.
+
+    X's ``media_url_https`` poster is frame 0, so animated chart videos show
+    their initial state (e.g. "$0.0B") in the report. The final frame is the
+    fully rendered chart. Returns True when a frame was written.
+    """
+    exe = ffmpeg or shutil.which("ffmpeg")
+    if not exe:
+        return False
+    try:
+        proc = subprocess.run(
+            [exe, "-v", "error", "-sseof", "-0.1", "-i", video_path,
+             "-frames:v", "1", "-q:v", "2", out_path, "-y"],
+            capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 1000
+
+
 def download_media(post, assets_dir, proxy):
     for idx, m in enumerate(post["media"], 1):
         if m["kind"] == "photo":
@@ -243,12 +264,16 @@ def download_media(post, assets_dir, proxy):
             log(f"warning: media download failed for {src}")
             continue
         m["file"] = os.path.basename(path)
-        if m["kind"] == "video" and m.get("poster"):
-            psrc = m["poster"] + ("?format=jpg&name=orig" if "?" not in m["poster"] else "")
-            ppath = os.path.join(assets_dir, f"{post['id']}_{idx}_poster.jpg")
-            curl(["-A", UA, "-o", ppath, psrc], proxy, timeout=90)
-            if os.path.exists(ppath) and os.path.getsize(ppath) > 1000:
-                m["poster_file"] = os.path.basename(ppath)
+        if m["kind"] == "video":
+            final = os.path.join(assets_dir, f"{post['id']}_{idx}_final.jpg")
+            if extract_final_frame(path, final):
+                m["poster_file"] = os.path.basename(final)
+            elif m.get("poster"):
+                psrc = m["poster"] + ("?format=jpg&name=orig" if "?" not in m["poster"] else "")
+                ppath = os.path.join(assets_dir, f"{post['id']}_{idx}_poster.jpg")
+                curl(["-A", UA, "-o", ppath, psrc], proxy, timeout=90)
+                if os.path.exists(ppath) and os.path.getsize(ppath) > 1000:
+                    m["poster_file"] = os.path.basename(ppath)
 
 
 def main():

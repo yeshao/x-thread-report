@@ -13,6 +13,7 @@ Use this skill when given an `x.com` / `twitter.com` `/status/<id>` link and ask
 - A reachable HTTP proxy for `x.com`, `api.twitter.com` and `pbs.twimg.com`. Default is `http://127.0.0.1:7897`; override with `--proxy` or `$DSH_X_PROXY`.
 - Google Chrome (headless) for rendering the status page, the full-page PNG screenshot, and optional PDF printing.
 - `curl`, `python3`.
+- `ffmpeg` (optional) to extract a video's final frame for the poster; without it the report falls back to X's frame-0 thumbnail.
 
 ## Workflow
 
@@ -42,6 +43,7 @@ Then present the PNG to the user. Keep the report content faithful: preserve ori
 - Reply ids are discovered by rendering the status page (`--dump-dom`) because the conversation API is gated; the reply chain is rebuilt from each post's `reply_to_results`.
 - Full untruncated text comes from the tweet's `note_tweet.note_tweet_results.result.text`; fall back to `details.full_text` for short posts.
 - Images/videos come from `media_entities2`; photos are downloaded at original resolution from `pbs.twimg.com/media/<id>?format=jpg&name=orig`.
+- Video posters use the last frame (extracted with `ffmpeg -sseof -0.1`), because X's `media_url_https` thumbnail is frame 0 and animated chart videos would otherwise render as their initial state (e.g. `$0.0B`). If ffmpeg is missing or extraction fails, the API thumbnail is used.
 
 ## Known fragility
 

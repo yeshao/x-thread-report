@@ -23,7 +23,7 @@ python3 scripts/build_report.py --thread <output-dir> --title "Thread title"
 
 This writes `<name>.png` (default `x-thread-report.png`). Options: `--html` also saves the intermediate HTML, `--pdf` adds a PDF, `--no-png` skips the image, `--width N` sets the image width (default 900).
 
-Requirements: a reachable HTTP proxy for `x.com`/`pbs.twimg.com` (default `http://127.0.0.1:7897`), Google Chrome headless, `curl`, `python3`.
+Requirements: a reachable HTTP proxy for `x.com`/`pbs.twimg.com` (default `http://127.0.0.1:7897`), Google Chrome headless, `curl`, `python3`. `ffmpeg` is optional and used to put each video's final frame in the report poster (fallback: X's frame-0 thumbnail).
 
 See [SKILL.md](SKILL.md) for the full workflow and known fragility.
 

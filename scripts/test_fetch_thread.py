@@ -16,9 +16,27 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from fetch_thread import extract_final_frame  # noqa: E402
+from fetch_thread import extract_final_frame, status_url  # noqa: E402
 
 FFMPEG = shutil.which("ffmpeg")
+
+
+class StatusUrlTests(unittest.TestCase):
+    """Regression: the source URL must carry the post's real author.
+
+    The URL used to hardcode @SemiAnalysis_, so reports for any other author
+    linked to the wrong account.
+    """
+
+    def test_uses_given_author_and_id(self):
+        self.assertEqual(
+            status_url("bcherny", "2135821781680509089"),
+            "https://x.com/bcherny/status/2135821781680509089",
+        )
+
+    def test_does_not_hardcode_another_author(self):
+        url = status_url("bcherny", "2135821781680509089")
+        self.assertNotIn("SemiAnalysis_", url)
 
 
 @unittest.skipUnless(FFMPEG, "ffmpeg not installed")

@@ -89,6 +89,10 @@ def extract_status_id(arg):
     raise SystemExit(f"cannot parse status id from: {arg}")
 
 
+def status_url(author, tid):
+    return f"https://x.com/{author}/status/{tid}"
+
+
 def render_status_page(chrome, proxy, url):
     """Render the status page in headless Chrome and return the DOM text."""
     tmp = tempfile.mkdtemp(prefix="xthread-render-")
@@ -222,7 +226,7 @@ def fetch_tweet(tid, proxy, bearer, guest):
         "reply_to": reply_to,
         "created_ms": created_ms,
         "media": media,
-        "url": f"https://x.com/SemiAnalysis_/status/{tid}",
+        "url": status_url(author, tid),
     }
 
 
@@ -296,16 +300,16 @@ def main():
     guest = get_guest_token(args.proxy, bearer)
     log(f"guest token acquired; root post {root_id}")
 
+    root = fetch_tweet(root_id, args.proxy, bearer, guest)
+    log(f"root post author @{root['author']}, {len(root['text'])} chars, {len(root['media'])} media")
+
     if args.ids:
         candidate_ids = [i for i in args.ids if i != root_id]
     else:
-        url = f"https://x.com/SemiAnalysis_/status/{root_id}"
+        url = status_url(root["author"], root_id)
         dom = render_status_page(chrome, args.proxy, url)
         candidate_ids = discover_candidate_ids(dom, root_id)
         log(f"discovered {len(candidate_ids)} candidate reply ids from page")
-
-    root = fetch_tweet(root_id, args.proxy, bearer, guest)
-    log(f"root post author @{root['author']}, {len(root['text'])} chars, {len(root['media'])} media")
 
     posts_by_id = {root_id: root}
     for tid in candidate_ids:
@@ -356,7 +360,7 @@ def main():
         "author": root["author"],
         "started_ms": min(created) if created else None,
         "ended_ms": max(created) if created else None,
-        "source_url": f"https://x.com/SemiAnalysis_/status/{root_id}",
+        "source_url": status_url(root["author"], root_id),
         "count": len(chain),
         "posts": chain,
     }

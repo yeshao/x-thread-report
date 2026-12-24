@@ -81,7 +81,7 @@ def render_html(payload, title, assets_dir):
     if ended and started and ended - started <= 90 * 1000:
         when = fmt_time(started, utc)
     beijing = fmt_time(started, bj)
-    author = payload.get("author") or "SemiAnalysis_"
+    author = payload.get("author") or "unknown"
     src = payload.get("source_url", "")
 
     meta = (f'Posted by @{html.escape(author)} · {when} UTC'

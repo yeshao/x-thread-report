@@ -254,10 +254,10 @@ def extract_final_frame(video_path, out_path, ffmpeg=None):
 def download_media(post, assets_dir, proxy):
     for idx, m in enumerate(post["media"], 1):
         if m["kind"] == "photo":
-            src = m["url"]
-            if "?" not in src:
-                src += "?format=jpg&name=orig"
-            ext = "jpg"
+            base = m["url"].split("?", 1)[0]
+            fmt = "png" if os.path.splitext(base)[1].lower() == ".png" else "jpg"
+            src = base + f"?format={fmt}&name=orig"
+            ext = fmt
         else:
             src = m["url"]
             ext = "mp4"
@@ -273,8 +273,10 @@ def download_media(post, assets_dir, proxy):
             if extract_final_frame(path, final):
                 m["poster_file"] = os.path.basename(final)
             elif m.get("poster"):
-                psrc = m["poster"] + ("?format=jpg&name=orig" if "?" not in m["poster"] else "")
-                ppath = os.path.join(assets_dir, f"{post['id']}_{idx}_poster.jpg")
+                pbase = m["poster"].split("?", 1)[0]
+                pfmt = "png" if os.path.splitext(pbase)[1].lower() == ".png" else "jpg"
+                psrc = pbase + f"?format={pfmt}&name=orig"
+                ppath = os.path.join(assets_dir, f"{post['id']}_{idx}_poster.{pfmt}")
                 curl(["-A", UA, "-o", ppath, psrc], proxy, timeout=90)
                 if os.path.exists(ppath) and os.path.getsize(ppath) > 1000:
                     m["poster_file"] = os.path.basename(ppath)

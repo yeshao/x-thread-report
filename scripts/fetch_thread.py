@@ -282,6 +282,59 @@ def download_media(post, assets_dir, proxy):
                     m["poster_file"] = os.path.basename(ppath)
 
 
+def build_chain(root, posts_by_id):
+    """Order candidates into the reply chain that starts at ``root``.
+
+    The status page exposes far more posts by the same author than the thread
+    itself: "More from this author", quoted tweets, older standalone posts.
+    Only a post that answers the post we are currently at belongs in the
+    chain, so everything else is skipped and logged. Appending those would
+    present an unrelated -- often older -- tweet as part of the thread.
+    """
+    children = {}
+    for t in posts_by_id.values():
+        if t["reply_to"]:
+            children.setdefault(t["reply_to"], []).append(t)
+    for v in children.values():
+        v.sort(key=lambda x: (x.get("created_ms") or 0, x["id"]))
+
+    chain = [root]
+    seen = {root["id"]}
+    cur = root
+    while True:
+        nxt = [
+            c
+            for c in children.get(cur["id"], [])
+            if c["id"] not in seen
+            and (c.get("created_ms") or 0) >= (cur.get("created_ms") or 0)
+        ]
+        if not nxt:
+            break
+        if len(nxt) > 1:
+            log(f"note: {cur['id']} has {len(nxt)} replies by this author; following {nxt[0]['id']}")
+        cur = nxt[0]
+        seen.add(cur["id"])
+        chain.append(cur)
+
+    # Continue the chain with anything else that answers its current tail.
+    for t in sorted(
+        (t for t in posts_by_id.values() if t["id"] not in seen),
+        key=lambda x: (x.get("created_ms") or 0, x["id"]),
+    ):
+        if t["reply_to"] != cur["id"]:
+            log(f"skip {t['id']}: not a reply to {cur['id']} (reply_to={t['reply_to']})")
+            continue
+        if (t.get("created_ms") or 0) < (cur.get("created_ms") or 0):
+            log(f"skip {t['id']}: written before its parent {cur['id']}")
+            continue
+        log(f"attaching reply {t['id']} (reply_to={t['reply_to']})")
+        cur = t
+        seen.add(t["id"])
+        chain.append(t)
+
+    return chain
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("target", help="status URL or numeric tweet id")
@@ -325,32 +378,7 @@ def main():
             continue
         posts_by_id[tid] = t
 
-    # Build the reply chain starting at the root post.
-    children = {}
-    for t in posts_by_id.values():
-        if t["reply_to"]:
-            children.setdefault(t["reply_to"], []).append(t)
-    for v in children.values():
-        v.sort(key=lambda x: (x.get("created_ms") or 0, x["id"]))
-
-    chain = [root]
-    cur = root
-    seen = {root["id"]}
-    while True:
-        nxt = [c for c in children.get(cur["id"], []) if c["id"] not in seen]
-        if not nxt:
-            break
-        cur = nxt[0]
-        seen.add(cur["id"])
-        chain.append(cur)
-
-    # Safety net: attach any other same-author candidates in time order.
-    leftovers = [t for t in posts_by_id.values() if t["id"] not in seen]
-    leftovers.sort(key=lambda x: (x.get("created_ms") or 0, x["id"]))
-    for t in leftovers:
-        log(f"attaching non-chained author post {t['id']} (reply_to={t['reply_to']})")
-        chain.append(t)
-        seen.add(t["id"])
+    chain = build_chain(root, posts_by_id)
 
     for i, p in enumerate(chain, 1):
         download_media(p, assets, args.proxy)

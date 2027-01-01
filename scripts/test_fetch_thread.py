@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Tests for fetch_thread.extract_final_frame.
+"""Tests for fetch_thread: chain building and final-frame extraction.
 
-Deterministic and local: a 1s testsrc clip is generated with ffmpeg, then the
-last frame is extracted and checked to differ from the first frame. No network.
+Deterministic and local. Chain tests are pure; frame tests generate a 1s
+testsrc clip with ffmpeg and check the last frame differs from the first. No
+network.
 
 Run: python3 -m unittest test_fetch_thread
 """
@@ -16,7 +17,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from fetch_thread import extract_final_frame, status_url  # noqa: E402
+from fetch_thread import build_chain, extract_final_frame, status_url  # noqa: E402
 
 FFMPEG = shutil.which("ffmpeg")
 
@@ -82,6 +83,82 @@ class ExtractFinalFrameTests(unittest.TestCase):
             f.write(b"not a video")
         self.assertFalse(extract_final_frame(junk, self.last))
         self.assertFalse(os.path.exists(self.last))
+
+
+def post(tid, reply_to=None, ms=None, author="bcherny"):
+    return {
+        "id": tid,
+        "author": author,
+        "reply_to": reply_to,
+        "created_ms": ms if ms is not None else int(tid) * 1000,
+        "text": "",
+        "media": [],
+    }
+
+
+class BuildChainTests(unittest.TestCase):
+    """Regression: the fetched chain must contain only the thread itself.
+
+    The status page exposes other posts by the same author ("More from this
+    author", quoted tweets, older standalone posts). The old safety net
+    appended all of them, so a report could present an unrelated -- often
+    older -- tweet as part of the thread. Reproduced on
+    https://x.com/BHolmesDev/status/2138680056377401591, which pulled in a
+    standalone post from 16 days earlier.
+    """
+
+    def test_follows_the_reply_chain(self):
+        root = post("300", ms=3000)
+        posts = {
+            "300": root,
+            "301": post("301", reply_to="300", ms=3100),
+            "302": post("302", reply_to="301", ms=3200),
+        }
+        self.assertEqual(
+            [p["id"] for p in build_chain(root, posts)], ["300", "301", "302"]
+        )
+
+    def test_skips_a_post_that_is_not_a_reply(self):
+        root = post("2138680056377401591", ms=1798736034000)
+        posts = {
+            root["id"]: root,
+            "2132853493459484988": post(
+                "2132853493459484988", reply_to=None, ms=1797346873000
+            ),
+        }
+        self.assertEqual([p["id"] for p in build_chain(root, posts)], [root["id"]])
+
+    def test_skips_an_older_post_that_replies_to_the_root(self):
+        """A reply to the root that predates it is a different conversation."""
+        root = post("300", ms=3000)
+        posts = {"300": root, "299": post("299", reply_to="300", ms=2000)}
+        self.assertEqual([p["id"] for p in build_chain(root, posts)], ["300"])
+
+    def test_skips_a_reply_to_an_earlier_post(self):
+        """Once the chain has moved on, a second reply to an earlier post is
+        not the thread's next entry."""
+        root = post("300", ms=3000)
+        posts = {
+            "300": root,
+            "301": post("301", reply_to="300", ms=3100),
+            "302": post("302", reply_to="301", ms=3200),
+            "303": post("303", reply_to="301", ms=3300),
+        }
+        self.assertEqual(
+            [p["id"] for p in build_chain(root, posts)], ["300", "301", "302"]
+        )
+
+    def test_continues_the_chain_when_the_first_walk_misses_a_post(self):
+        """The second pass attaches a reply that answers the current tail."""
+        root = post("300", ms=3000)
+        posts = {
+            "300": root,
+            "302": post("302", reply_to="301", ms=3200),
+            "301": post("301", reply_to="300", ms=3100),
+        }
+        self.assertEqual(
+            [p["id"] for p in build_chain(root, posts)], ["300", "301", "302"]
+        )
 
 
 if __name__ == "__main__":
